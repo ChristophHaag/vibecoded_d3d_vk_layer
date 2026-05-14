@@ -41,7 +41,7 @@
 
 static bool g_debug = false;
 
-#define LOG(fmt, ...) fprintf(stderr, "[d3d11→vk] " fmt "\n", ##__VA_ARGS__)
+#define LOG(fmt, ...) fprintf(stderr, "[d3d-xr] " fmt "\n", ##__VA_ARGS__)
 #define DBG(fmt, ...) do { if (g_debug) LOG(fmt, ##__VA_ARGS__); } while(0)
 
 static const char *LAYER_NAME = "XR_APILAYER_DXVK_d3d_interop";
