@@ -1,0 +1,13 @@
+{
+    "file_format_version": "1.0.0",
+    "layer": {
+        "name": "VK_LAYER_DXVK_xr_extensions",
+        "type": "GLOBAL",
+        "library_path": "@VK_LAYER_LIBRARY_PATH@",
+        "api_version": "1.3.0",
+        "implementation_version": "1",
+        "description": "Injects OpenXR-required Vulkan extensions into DXVK device creation",
+        "disable_environment": "DISABLE_VK_LAYER_DXVK_XR_EXTENSIONS",
+        "enable_environment": "ENABLE_VK_LAYER_DXVK_XR_EXTENSIONS"
+    }
+}
