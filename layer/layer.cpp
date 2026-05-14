@@ -56,9 +56,15 @@ struct FormatPair {
 };
 
 static const FormatPair g_formatTable[] = {
+    // 128-bit
     {DXGI_FORMAT_R32G32B32A32_FLOAT,     VK_FORMAT_R32G32B32A32_SFLOAT},
     {DXGI_FORMAT_R32G32B32A32_UINT,      VK_FORMAT_R32G32B32A32_UINT},
     {DXGI_FORMAT_R32G32B32A32_SINT,      VK_FORMAT_R32G32B32A32_SINT},
+    // 96-bit
+    {DXGI_FORMAT_R32G32B32_FLOAT,        VK_FORMAT_R32G32B32_SFLOAT},
+    {DXGI_FORMAT_R32G32B32_UINT,         VK_FORMAT_R32G32B32_UINT},
+    {DXGI_FORMAT_R32G32B32_SINT,         VK_FORMAT_R32G32B32_SINT},
+    // 64-bit
     {DXGI_FORMAT_R16G16B16A16_FLOAT,     VK_FORMAT_R16G16B16A16_SFLOAT},
     {DXGI_FORMAT_R16G16B16A16_UNORM,     VK_FORMAT_R16G16B16A16_UNORM},
     {DXGI_FORMAT_R16G16B16A16_UINT,      VK_FORMAT_R16G16B16A16_UINT},
@@ -67,43 +73,73 @@ static const FormatPair g_formatTable[] = {
     {DXGI_FORMAT_R32G32_FLOAT,           VK_FORMAT_R32G32_SFLOAT},
     {DXGI_FORMAT_R32G32_UINT,            VK_FORMAT_R32G32_UINT},
     {DXGI_FORMAT_R32G32_SINT,            VK_FORMAT_R32G32_SINT},
+    // 32-bit depth/stencil
     {DXGI_FORMAT_D32_FLOAT_S8X24_UINT,   VK_FORMAT_D32_SFLOAT_S8_UINT},
+    // 32-bit packed
     {DXGI_FORMAT_R10G10B10A2_UNORM,      VK_FORMAT_A2B10G10R10_UNORM_PACK32},
     {DXGI_FORMAT_R10G10B10A2_UINT,       VK_FORMAT_A2B10G10R10_UINT_PACK32},
     {DXGI_FORMAT_R11G11B10_FLOAT,        VK_FORMAT_B10G11R11_UFLOAT_PACK32},
+    {DXGI_FORMAT_R9G9B9E5_SHAREDEXP,     VK_FORMAT_E5B9G9R9_UFLOAT_PACK32},
+    // 32-bit RGBA
     {DXGI_FORMAT_R8G8B8A8_UNORM,         VK_FORMAT_R8G8B8A8_UNORM},
     {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,    VK_FORMAT_R8G8B8A8_SRGB},
     {DXGI_FORMAT_R8G8B8A8_UINT,          VK_FORMAT_R8G8B8A8_UINT},
     {DXGI_FORMAT_R8G8B8A8_SNORM,         VK_FORMAT_R8G8B8A8_SNORM},
     {DXGI_FORMAT_R8G8B8A8_SINT,          VK_FORMAT_R8G8B8A8_SINT},
+    // 32-bit RG
     {DXGI_FORMAT_R16G16_FLOAT,           VK_FORMAT_R16G16_SFLOAT},
     {DXGI_FORMAT_R16G16_UNORM,           VK_FORMAT_R16G16_UNORM},
     {DXGI_FORMAT_R16G16_UINT,            VK_FORMAT_R16G16_UINT},
     {DXGI_FORMAT_R16G16_SNORM,           VK_FORMAT_R16G16_SNORM},
     {DXGI_FORMAT_R16G16_SINT,            VK_FORMAT_R16G16_SINT},
+    // 32-bit depth
     {DXGI_FORMAT_D32_FLOAT,              VK_FORMAT_D32_SFLOAT},
     {DXGI_FORMAT_R32_FLOAT,              VK_FORMAT_R32_SFLOAT},
     {DXGI_FORMAT_R32_UINT,               VK_FORMAT_R32_UINT},
     {DXGI_FORMAT_R32_SINT,               VK_FORMAT_R32_SINT},
     {DXGI_FORMAT_D24_UNORM_S8_UINT,      VK_FORMAT_D24_UNORM_S8_UINT},
+    // 16-bit RG
     {DXGI_FORMAT_R8G8_UNORM,             VK_FORMAT_R8G8_UNORM},
     {DXGI_FORMAT_R8G8_UINT,              VK_FORMAT_R8G8_UINT},
     {DXGI_FORMAT_R8G8_SNORM,             VK_FORMAT_R8G8_SNORM},
     {DXGI_FORMAT_R8G8_SINT,              VK_FORMAT_R8G8_SINT},
+    // 16-bit R
     {DXGI_FORMAT_R16_FLOAT,              VK_FORMAT_R16_SFLOAT},
     {DXGI_FORMAT_D16_UNORM,              VK_FORMAT_D16_UNORM},
     {DXGI_FORMAT_R16_UNORM,              VK_FORMAT_R16_UNORM},
     {DXGI_FORMAT_R16_UINT,               VK_FORMAT_R16_UINT},
     {DXGI_FORMAT_R16_SNORM,              VK_FORMAT_R16_SNORM},
     {DXGI_FORMAT_R16_SINT,               VK_FORMAT_R16_SINT},
+    // 8-bit R
     {DXGI_FORMAT_R8_UNORM,               VK_FORMAT_R8_UNORM},
     {DXGI_FORMAT_R8_UINT,                VK_FORMAT_R8_UINT},
     {DXGI_FORMAT_R8_SNORM,               VK_FORMAT_R8_SNORM},
     {DXGI_FORMAT_R8_SINT,                VK_FORMAT_R8_SINT},
+    {DXGI_FORMAT_A8_UNORM,               VK_FORMAT_R8_UNORM},
+    // BGRA
     {DXGI_FORMAT_B8G8R8A8_UNORM,         VK_FORMAT_B8G8R8A8_UNORM},
     {DXGI_FORMAT_B8G8R8X8_UNORM,         VK_FORMAT_B8G8R8A8_UNORM},
     {DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,    VK_FORMAT_B8G8R8A8_SRGB},
     {DXGI_FORMAT_B8G8R8X8_UNORM_SRGB,    VK_FORMAT_B8G8R8A8_SRGB},
+    // 16-bit packed
+    {DXGI_FORMAT_B5G6R5_UNORM,           VK_FORMAT_R5G6B5_UNORM_PACK16},
+    {DXGI_FORMAT_B5G5R5A1_UNORM,         VK_FORMAT_A1R5G5B5_UNORM_PACK16},
+    {DXGI_FORMAT_B4G4R4A4_UNORM,         VK_FORMAT_A4R4G4B4_UNORM_PACK16},
+    // Block-compressed (BC1-BC7)
+    {DXGI_FORMAT_BC1_UNORM,              VK_FORMAT_BC1_RGBA_UNORM_BLOCK},
+    {DXGI_FORMAT_BC1_UNORM_SRGB,         VK_FORMAT_BC1_RGBA_SRGB_BLOCK},
+    {DXGI_FORMAT_BC2_UNORM,              VK_FORMAT_BC2_UNORM_BLOCK},
+    {DXGI_FORMAT_BC2_UNORM_SRGB,         VK_FORMAT_BC2_SRGB_BLOCK},
+    {DXGI_FORMAT_BC3_UNORM,              VK_FORMAT_BC3_UNORM_BLOCK},
+    {DXGI_FORMAT_BC3_UNORM_SRGB,         VK_FORMAT_BC3_SRGB_BLOCK},
+    {DXGI_FORMAT_BC4_UNORM,              VK_FORMAT_BC4_UNORM_BLOCK},
+    {DXGI_FORMAT_BC4_SNORM,              VK_FORMAT_BC4_SNORM_BLOCK},
+    {DXGI_FORMAT_BC5_UNORM,              VK_FORMAT_BC5_UNORM_BLOCK},
+    {DXGI_FORMAT_BC5_SNORM,              VK_FORMAT_BC5_SNORM_BLOCK},
+    {DXGI_FORMAT_BC6H_UF16,              VK_FORMAT_BC6H_UFLOAT_BLOCK},
+    {DXGI_FORMAT_BC6H_SF16,              VK_FORMAT_BC6H_SFLOAT_BLOCK},
+    {DXGI_FORMAT_BC7_UNORM,              VK_FORMAT_BC7_UNORM_BLOCK},
+    {DXGI_FORMAT_BC7_UNORM_SRGB,         VK_FORMAT_BC7_SRGB_BLOCK},
 };
 static const size_t g_formatTableSize = sizeof(g_formatTable) / sizeof(g_formatTable[0]);
 
@@ -617,10 +653,38 @@ static XrResult XRAPI_CALL Layer_xrDestroySession(XrSession session) {
     return g_next.DestroySession(session);
 }
 
+static XrResult XRAPI_CALL Layer_xrEnumerateViewConfigurationViews(
+    XrInstance instance, XrSystemId systemId, XrViewConfigurationType viewConfigurationType,
+    uint32_t viewCapacityInput, uint32_t *viewCountOutput,
+    XrViewConfigurationView *views)
+{
+    // Forward to runtime
+    PFN_xrEnumerateViewConfigurationViews pfn = nullptr;
+    g_next.GetInstanceProcAddr(instance, "xrEnumerateViewConfigurationViews",
+                               (PFN_xrVoidFunction*)&pfn);
+    if (!pfn)
+        return XR_ERROR_FUNCTION_UNSUPPORTED;
+
+    XrResult r = pfn(instance, systemId, viewConfigurationType, viewCapacityInput,
+                     viewCountOutput, views);
+    if (XR_FAILED(r) || !views)
+        return r;
+
+    // Clamp MSAA to 1 — our wrapped swapchain images don't support multisampling
+    for (uint32_t i = 0; i < *viewCountOutput; i++)
+        views[i].maxSwapchainSampleCount = 1;
+
+    return r;
+}
+
 static XrResult XRAPI_CALL Layer_xrEnumerateSwapchainFormats(
     XrSession session, uint32_t formatCapacityInput,
     uint32_t *formatCountOutput, int64_t *formats)
 {
+    // Bypass if no D3D session active
+    if (g_session.api == D3DApi::None)
+        return g_next.EnumerateSwapchainFormats(session, formatCapacityInput, formatCountOutput, formats);
+
     // Get Vulkan formats from runtime
     uint32_t count = 0;
     XrResult r = g_next.EnumerateSwapchainFormats(session, 0, &count, nullptr);
@@ -655,6 +719,10 @@ static XrResult XRAPI_CALL Layer_xrEnumerateSwapchainFormats(
 static XrResult XRAPI_CALL Layer_xrCreateSwapchain(
     XrSession session, const XrSwapchainCreateInfo *createInfo, XrSwapchain *swapchain)
 {
+    // Bypass if no D3D session active
+    if (g_session.api == D3DApi::None)
+        return g_next.CreateSwapchain(session, createInfo, swapchain);
+
     // Translate DXGI format to VkFormat
     int64_t vkFormat = dxgi_to_vk(createInfo->format);
     if (vkFormat < 0) {
@@ -703,6 +771,76 @@ static XrResult XRAPI_CALL Layer_xrCreateSwapchain(
                 return XR_ERROR_RUNTIME_FAILURE;
             }
         }
+
+        // Transition swapchain images from UNDEFINED to proper initial layout
+        VkQueue queue = d3d12_acquire_vk_queue(g_session.d3d12Queue);
+        if (queue) {
+            VkCommandPool tmpPool = VK_NULL_HANDLE;
+            VkCommandBuffer tmpCmd = VK_NULL_HANDLE;
+
+            VkCommandPoolCreateInfo poolCI = {};
+            poolCI.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+            poolCI.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+            poolCI.queueFamilyIndex = g_session.queueFamilyIndex;
+            pfn_vkCreateCommandPool(g_session.vkDevice, &poolCI, nullptr, &tmpPool);
+
+            VkCommandBufferAllocateInfo allocCI = {};
+            allocCI.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            allocCI.commandPool = tmpPool;
+            allocCI.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            allocCI.commandBufferCount = 1;
+            pfn_vkAllocateCommandBuffers(g_session.vkDevice, &allocCI, &tmpCmd);
+
+            VkCommandBufferBeginInfo beginCI = {};
+            beginCI.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            beginCI.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            pfn_vkBeginCommandBuffer(tmpCmd, &beginCI);
+
+            // Determine target layout based on format (depth vs color)
+            bool isDepth = (vkFormat == VK_FORMAT_D32_SFLOAT ||
+                            vkFormat == VK_FORMAT_D16_UNORM ||
+                            vkFormat == VK_FORMAT_D24_UNORM_S8_UINT ||
+                            vkFormat == VK_FORMAT_D32_SFLOAT_S8_UINT);
+            VkImageLayout targetLayout = isDepth
+                ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            VkImageAspectFlags aspect = isDepth
+                ? (VkImageAspectFlags)(VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
+                : (VkImageAspectFlags)VK_IMAGE_ASPECT_COLOR_BIT;
+
+            std::vector<VkImageMemoryBarrier> initBarriers(imgCount);
+            for (uint32_t i = 0; i < imgCount; i++) {
+                initBarriers[i] = {};
+                initBarriers[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                initBarriers[i].srcAccessMask = 0;
+                initBarriers[i].dstAccessMask = isDepth
+                    ? (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT)
+                    : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                initBarriers[i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                initBarriers[i].newLayout = targetLayout;
+                initBarriers[i].image = sc.swapchainImages[i];
+                initBarriers[i].subresourceRange = {aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+            }
+
+            pfn_vkCmdPipelineBarrier(tmpCmd,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                isDepth ? VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                0, 0, nullptr, 0, nullptr,
+                imgCount, initBarriers.data());
+
+            pfn_vkEndCommandBuffer(tmpCmd);
+
+            VkSubmitInfo submitCI = {};
+            submitCI.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            submitCI.commandBufferCount = 1;
+            submitCI.pCommandBuffers = &tmpCmd;
+            pfn_vkQueueSubmit(queue, 1, &submitCI, VK_NULL_HANDLE);
+            pfn_vkQueueWaitIdle(queue);
+
+            pfn_vkDestroyCommandPool(g_session.vkDevice, tmpPool, nullptr);
+            d3d12_release_vk_queue(g_session.d3d12Queue);
+        }
+
         DBG("Swapchain %p: %u images wrapped as D3D12 resources", (void*)*swapchain, imgCount);
     } else {
         // D3D11: create proxy textures (app renders to these, layer blits to swapchain)
@@ -827,6 +965,7 @@ struct InterceptorEntry {
 static const InterceptorEntry g_interceptors[] = {
     {"xrEnumerateInstanceExtensionProperties", (PFN_xrVoidFunction)Layer_xrEnumerateInstanceExtensionProperties},
     {"xrDestroyInstance", (PFN_xrVoidFunction)Layer_xrDestroyInstance},
+    {"xrEnumerateViewConfigurationViews", (PFN_xrVoidFunction)Layer_xrEnumerateViewConfigurationViews},
     {"xrCreateSession", (PFN_xrVoidFunction)Layer_xrCreateSession},
     {"xrDestroySession", (PFN_xrVoidFunction)Layer_xrDestroySession},
     {"xrEnumerateSwapchainFormats", (PFN_xrVoidFunction)Layer_xrEnumerateSwapchainFormats},
