@@ -1,11 +1,9 @@
 // XR_APILAYER_DXVK_d3d_interop
-// Translates D3D graphics bindings to Vulkan using DXVK interop.
-// Currently supports XR_KHR_D3D11_enable; XR_KHR_D3D12_enable planned.
+// Translates D3D graphics bindings to Vulkan using DXVK/vkd3d interop.
+// Supports XR_KHR_D3D11_enable (via DXVK) and XR_KHR_D3D12_enable (via vkd3d).
 //
-// Architecture:
-//   App renders to proxy D3D11 textures (DXVK-managed).
-//   On xrReleaseSwapchainImage, this layer blits from the proxy VkImage
-//   to the real OpenXR swapchain VkImage, then releases to the runtime.
+// D3D11: App renders to proxy textures; layer blits to swapchain on release.
+// D3D12: Swapchain VkImages are wrapped as ID3D12Resources (direct, no blit).
 
 #include <cstdio>
 #include <cstring>
@@ -16,17 +14,20 @@
 
 #include <windows.h>
 #include <d3d11_1.h>
+#include <d3d12.h>
 #include <dxgi1_2.h>
 
 #include <vulkan/vulkan.h>
 
 #define XR_USE_GRAPHICS_API_VULKAN
 #define XR_USE_GRAPHICS_API_D3D11
+#define XR_USE_GRAPHICS_API_D3D12
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include <openxr/openxr_loader_negotiation.h>
 
 #include "dxvk_interop.h"
+#include "d3d12_interop.h"
 
 // ============================================================================
 // Helpers
@@ -124,6 +125,8 @@ static int64_t dxgi_to_vk(int64_t dxgiFmt) {
 // Layer state
 // ============================================================================
 
+enum class D3DApi { None, D3D11, D3D12 };
+
 // Next-layer dispatch (only functions we intercept)
 struct NextDispatch {
     PFN_xrGetInstanceProcAddr GetInstanceProcAddr = nullptr;
@@ -139,14 +142,16 @@ struct NextDispatch {
     PFN_xrEnumerateInstanceExtensionProperties EnumerateInstanceExtensionProperties = nullptr;
 };
 
-// Per-swapchain blit state
+// Per-swapchain state
 struct SwapchainState {
     XrSwapchain handle = XR_NULL_HANDLE;
     uint32_t width = 0, height = 0;
     int64_t vkFormat = 0;
 
-    // Proxy D3D11 textures (app renders to these)
+    // D3D11: Proxy textures (app renders to these, layer blits to swapchain)
     std::vector<ID3D11Texture2D*> proxyTextures;
+    // D3D12: Wrapped resources (app renders directly to swapchain VkImages)
+    std::vector<ID3D12Resource*> d3d12Resources;
     // Real swapchain VkImages (from runtime)
     std::vector<VkImage> swapchainImages;
     // Currently acquired image index
@@ -156,14 +161,19 @@ struct SwapchainState {
 // Per-session state
 struct SessionState {
     XrSession handle = XR_NULL_HANDLE;
+    D3DApi api = D3DApi::None;
 
-    // DXVK interop interfaces
-    ID3D11Device *d3dDevice = nullptr;
-    ID3D11DeviceContext *d3dContext = nullptr;
+    // D3D11 (DXVK interop)
+    ID3D11Device *d3d11Device = nullptr;
+    ID3D11DeviceContext *d3d11Context = nullptr;
     IDXGIVkInteropDevice *interopDevice = nullptr;
     IDXGIVkInteropDevice1 *interopDevice1 = nullptr;
 
-    // Vulkan handles from DXVK
+    // D3D12 (vkd3d interop)
+    ID3D12Device *d3d12Device = nullptr;
+    ID3D12CommandQueue *d3d12Queue = nullptr;
+
+    // Vulkan handles (from DXVK or vkd3d)
     VkInstance vkInstance = VK_NULL_HANDLE;
     VkPhysicalDevice vkPhysDevice = VK_NULL_HANDLE;
     VkDevice vkDevice = VK_NULL_HANDLE;
@@ -171,7 +181,7 @@ struct SessionState {
     uint32_t queueFamilyIndex = 0;
     uint32_t queueIndex = 0;
 
-    // Command pool for blit operations
+    // Command pool for blit operations (D3D11 path)
     VkCommandPool cmdPool = VK_NULL_HANDLE;
     VkCommandBuffer cmdBuf = VK_NULL_HANDLE;
 };
@@ -354,22 +364,24 @@ static XrResult XRAPI_CALL Layer_xrEnumerateInstanceExtensionProperties(
     const char *layerName, uint32_t propertyCapacityInput,
     uint32_t *propertyCountOutput, XrExtensionProperties *properties)
 {
-    // When called with our layer name (pre-instance), return our provided extension
+    // When called with our layer name (pre-instance), return our provided extensions
     if (layerName && strcmp(layerName, LAYER_NAME) == 0) {
-        *propertyCountOutput = 1;
+        *propertyCountOutput = 2;
         if (properties) {
-            if (propertyCapacityInput < 1)
+            if (propertyCapacityInput < 2)
                 return XR_ERROR_SIZE_INSUFFICIENT;
             properties[0] = {XR_TYPE_EXTENSION_PROPERTIES};
             strcpy(properties[0].extensionName, XR_KHR_D3D11_ENABLE_EXTENSION_NAME);
             properties[0].extensionVersion = 9;
+            properties[1] = {XR_TYPE_EXTENSION_PROPERTIES};
+            strcpy(properties[1].extensionName, XR_KHR_D3D12_ENABLE_EXTENSION_NAME);
+            properties[1].extensionVersion = 9;
         }
         return XR_SUCCESS;
     }
 
     // For NULL layerName queries, forward to next if available
     if (!g_next.EnumerateInstanceExtensionProperties) {
-        // Pre-instance, can't forward - return empty
         *propertyCountOutput = 0;
         return XR_SUCCESS;
     }
@@ -383,17 +395,26 @@ static XrResult XRAPI_CALL Layer_xrEnumerateInstanceExtensionProperties(
     r = g_next.EnumerateInstanceExtensionProperties(layerName, count, &count, real.data());
     if (XR_FAILED(r)) return r;
 
-    // Add XR_KHR_D3D11_enable if not already present
-    bool hasD3D11 = false;
+    // Add D3D extensions if not already present
+    bool hasD3D11 = false, hasD3D12 = false;
     for (auto &ext : real) {
         if (strcmp(ext.extensionName, XR_KHR_D3D11_ENABLE_EXTENSION_NAME) == 0)
             hasD3D11 = true;
+        if (strcmp(ext.extensionName, XR_KHR_D3D12_ENABLE_EXTENSION_NAME) == 0)
+            hasD3D12 = true;
     }
     if (!hasD3D11) {
-        XrExtensionProperties d3d11ext = {XR_TYPE_EXTENSION_PROPERTIES};
-        strcpy(d3d11ext.extensionName, XR_KHR_D3D11_ENABLE_EXTENSION_NAME);
-        d3d11ext.extensionVersion = 9;
-        real.push_back(d3d11ext);
+        XrExtensionProperties ext = {XR_TYPE_EXTENSION_PROPERTIES};
+        strcpy(ext.extensionName, XR_KHR_D3D11_ENABLE_EXTENSION_NAME);
+        ext.extensionVersion = 9;
+        real.push_back(ext);
+        count++;
+    }
+    if (!hasD3D12) {
+        XrExtensionProperties ext = {XR_TYPE_EXTENSION_PROPERTIES};
+        strcpy(ext.extensionName, XR_KHR_D3D12_ENABLE_EXTENSION_NAME);
+        ext.extensionVersion = 9;
+        real.push_back(ext);
         count++;
     }
 
@@ -415,7 +436,6 @@ static XrResult XRAPI_CALL Layer_xrGetD3D11GraphicsRequirementsKHR(
     XrInstance instance, XrSystemId systemId,
     XrGraphicsRequirementsD3D11KHR *graphicsRequirements)
 {
-    // Delegate to vulkan requirements (just need to call it for validation)
     PFN_xrGetVulkanGraphicsRequirementsKHR pfnVkReqs = nullptr;
     g_next.GetInstanceProcAddr(instance, "xrGetVulkanGraphicsRequirementsKHR",
                                (PFN_xrVoidFunction*)&pfnVkReqs);
@@ -424,63 +444,110 @@ static XrResult XRAPI_CALL Layer_xrGetD3D11GraphicsRequirementsKHR(
         pfnVkReqs(instance, systemId, &vkReqs);
     }
 
-    // Fill D3D11 requirements (any D3D11 adapter works)
     graphicsRequirements->type = XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR;
-    graphicsRequirements->adapterLuid = {}; // any adapter
+    graphicsRequirements->adapterLuid = {};
     graphicsRequirements->minFeatureLevel = D3D_FEATURE_LEVEL_11_0;
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL Layer_xrGetD3D12GraphicsRequirementsKHR(
+    XrInstance instance, XrSystemId systemId,
+    XrGraphicsRequirementsD3D12KHR *graphicsRequirements)
+{
+    PFN_xrGetVulkanGraphicsRequirementsKHR pfnVkReqs = nullptr;
+    g_next.GetInstanceProcAddr(instance, "xrGetVulkanGraphicsRequirementsKHR",
+                               (PFN_xrVoidFunction*)&pfnVkReqs);
+    if (pfnVkReqs) {
+        XrGraphicsRequirementsVulkanKHR vkReqs = {XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN_KHR};
+        pfnVkReqs(instance, systemId, &vkReqs);
+    }
+
+    graphicsRequirements->type = XR_TYPE_GRAPHICS_REQUIREMENTS_D3D12_KHR;
+    graphicsRequirements->adapterLuid = {};
+    graphicsRequirements->minFeatureLevel = D3D_FEATURE_LEVEL_12_0;
     return XR_SUCCESS;
 }
 
 static XrResult XRAPI_CALL Layer_xrCreateSession(
     XrInstance instance, const XrSessionCreateInfo *createInfo, XrSession *session)
 {
-    // Look for D3D11 graphics binding in the next chain
-    auto *d3d11Binding = (const XrGraphicsBindingD3D11KHR*)createInfo->next;
-    while (d3d11Binding) {
-        if (d3d11Binding->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR)
-            break;
-        d3d11Binding = (const XrGraphicsBindingD3D11KHR*)d3d11Binding->next;
+    // Look for D3D11 or D3D12 graphics binding in the next chain
+    const XrGraphicsBindingD3D11KHR *d3d11Binding = nullptr;
+    const XrGraphicsBindingD3D12KHR *d3d12Binding = nullptr;
+
+    auto *header = (const XrBaseInStructure*)createInfo->next;
+    while (header) {
+        if (header->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR)
+            d3d11Binding = (const XrGraphicsBindingD3D11KHR*)header;
+        else if (header->type == XR_TYPE_GRAPHICS_BINDING_D3D12_KHR)
+            d3d12Binding = (const XrGraphicsBindingD3D12KHR*)header;
+        header = header->next;
     }
 
-    if (!d3d11Binding) {
-        // No D3D11 binding, pass through
+    if (!d3d11Binding && !d3d12Binding) {
         return g_next.CreateSession(instance, createInfo, session);
     }
 
-    LOG("Intercepting xrCreateSession with D3D11 binding");
+    // ─── D3D12 path (vkd3d) ────────────────────────────────────────────────
+    if (d3d12Binding) {
+        LOG("Intercepting xrCreateSession with D3D12 binding");
+        g_session.api = D3DApi::D3D12;
 
-    // Get DXVK interop from the D3D11 device
-    ID3D11Device *device = d3d11Binding->device;
-    g_session.d3dDevice = device;
-    device->AddRef();
-    device->GetImmediateContext(&g_session.d3dContext);
+        g_session.d3d12Device = d3d12Binding->device;
+        d3d12_device_addref(g_session.d3d12Device);
+        g_session.d3d12Queue = d3d12Binding->queue;
+        d3d12_queue_addref(g_session.d3d12Queue);
 
-    HRESULT hr = device->QueryInterface(IID_PPV_ARGS(&g_session.interopDevice));
-    if (FAILED(hr)) {
-        LOG("QueryInterface IDXGIVkInteropDevice failed (not DXVK?)");
-        return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+        // Get Vulkan handles from vkd3d
+        g_session.vkDevice = d3d12_get_vk_device(g_session.d3d12Device);
+        g_session.vkPhysDevice = d3d12_get_vk_physical_device(g_session.d3d12Device);
+        g_session.vkInstance = d3d12_get_vk_instance(g_session.d3d12Device);
+
+        g_session.queueFamilyIndex = d3d12_get_vk_queue_family_index(g_session.d3d12Queue);
+        g_session.queueIndex = 0;
+
+        // Load Vulkan functions (needed for QueueWaitIdle on release)
+        load_vk_functions(g_session.vkInstance, g_session.vkDevice);
+
+        DBG("vkd3d Vulkan: device=%p physDev=%p instance=%p queueFamily=%u",
+            (void*)g_session.vkDevice, (void*)g_session.vkPhysDevice,
+            (void*)g_session.vkInstance, g_session.queueFamilyIndex);
     }
+    // ─── D3D11 path (DXVK) ─────────────────────────────────────────────────
+    else {
+        LOG("Intercepting xrCreateSession with D3D11 binding");
+        g_session.api = D3DApi::D3D11;
 
-    hr = device->QueryInterface(IID_PPV_ARGS(&g_session.interopDevice1));
-    if (FAILED(hr)) {
-        LOG("QueryInterface IDXGIVkInteropDevice1 failed (DXVK too old?)");
-        return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+        ID3D11Device *device = d3d11Binding->device;
+        g_session.d3d11Device = device;
+        device->AddRef();
+        device->GetImmediateContext(&g_session.d3d11Context);
+
+        HRESULT hr = device->QueryInterface(IID_PPV_ARGS(&g_session.interopDevice));
+        if (FAILED(hr)) {
+            LOG("QueryInterface IDXGIVkInteropDevice failed (not DXVK?)");
+            return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+        }
+
+        hr = device->QueryInterface(IID_PPV_ARGS(&g_session.interopDevice1));
+        if (FAILED(hr)) {
+            LOG("QueryInterface IDXGIVkInteropDevice1 failed (DXVK too old?)");
+            return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+        }
+
+        g_session.interopDevice->GetVulkanHandles(
+            &g_session.vkInstance, &g_session.vkPhysDevice, &g_session.vkDevice);
+        g_session.interopDevice1->GetSubmissionQueue1(
+            &g_session.vkQueue, &g_session.queueIndex, &g_session.queueFamilyIndex);
+
+        load_vk_functions(g_session.vkInstance, g_session.vkDevice);
+        if (!create_command_resources())
+            return XR_ERROR_RUNTIME_FAILURE;
+
+        DBG("DXVK Vulkan: device=%p queue=%p (family=%u idx=%u)",
+            (void*)g_session.vkDevice, (void*)g_session.vkQueue,
+            g_session.queueFamilyIndex, g_session.queueIndex);
     }
-
-    // Get Vulkan handles
-    g_session.interopDevice->GetVulkanHandles(
-        &g_session.vkInstance, &g_session.vkPhysDevice, &g_session.vkDevice);
-    g_session.interopDevice1->GetSubmissionQueue1(
-        &g_session.vkQueue, &g_session.queueIndex, &g_session.queueFamilyIndex);
-
-    DBG("DXVK Vulkan: device=%p queue=%p (family=%u idx=%u)",
-        (void*)g_session.vkDevice, (void*)g_session.vkQueue,
-        g_session.queueFamilyIndex, g_session.queueIndex);
-
-    // Load Vulkan functions and create command resources
-    load_vk_functions(g_session.vkInstance, g_session.vkDevice);
-    if (!create_command_resources())
-        return XR_ERROR_RUNTIME_FAILURE;
 
     // Call xrGetVulkanGraphicsDeviceKHR (required by runtime before session creation)
     PFN_xrGetVulkanGraphicsDeviceKHR pfnGetVkDev = nullptr;
@@ -514,7 +581,8 @@ static XrResult XRAPI_CALL Layer_xrCreateSession(
     XrResult r = g_next.CreateSession(instance, &modifiedCI, session);
     if (XR_SUCCEEDED(r)) {
         g_session.handle = *session;
-        LOG("Session created with Vulkan binding (translated from D3D11)");
+        LOG("Session created with Vulkan binding (translated from D3D%s)",
+            g_session.api == D3DApi::D3D12 ? "12" : "11");
     }
     return r;
 }
@@ -524,20 +592,26 @@ static XrResult XRAPI_CALL Layer_xrDestroySession(XrSession session) {
     for (auto &[handle, sc] : g_swapchains) {
         for (auto *tex : sc.proxyTextures)
             if (tex) tex->Release();
+        for (auto *res : sc.d3d12Resources)
+            if (res) d3d12_resource_decref(res);
     }
     g_swapchains.clear();
 
-    // Clean up Vulkan resources
+    // Clean up Vulkan resources (D3D11 blit path)
     if (g_session.cmdPool != VK_NULL_HANDLE) {
         pfn_vkDestroyCommandPool(g_session.vkDevice, g_session.cmdPool, nullptr);
         g_session.cmdPool = VK_NULL_HANDLE;
     }
 
-    // Release DXVK interfaces
+    // Release D3D11/DXVK interfaces
     if (g_session.interopDevice1) { g_session.interopDevice1->Release(); g_session.interopDevice1 = nullptr; }
     if (g_session.interopDevice) { g_session.interopDevice->Release(); g_session.interopDevice = nullptr; }
-    if (g_session.d3dContext) { g_session.d3dContext->Release(); g_session.d3dContext = nullptr; }
-    if (g_session.d3dDevice) { g_session.d3dDevice->Release(); g_session.d3dDevice = nullptr; }
+    if (g_session.d3d11Context) { g_session.d3d11Context->Release(); g_session.d3d11Context = nullptr; }
+    if (g_session.d3d11Device) { g_session.d3d11Device->Release(); g_session.d3d11Device = nullptr; }
+
+    // Release D3D12/vkd3d interfaces
+    if (g_session.d3d12Queue) { d3d12_queue_release(g_session.d3d12Queue); g_session.d3d12Queue = nullptr; }
+    if (g_session.d3d12Device) { d3d12_device_release(g_session.d3d12Device); g_session.d3d12Device = nullptr; }
 
     g_session = {};
     return g_next.DestroySession(session);
@@ -585,7 +659,7 @@ static XrResult XRAPI_CALL Layer_xrCreateSwapchain(
     int64_t vkFormat = dxgi_to_vk(createInfo->format);
     if (vkFormat < 0) {
         LOG("Unknown DXGI format %ld, trying pass-through", (long)createInfo->format);
-        vkFormat = createInfo->format; // maybe it's already a VkFormat
+        vkFormat = createInfo->format;
     }
 
     XrSwapchainCreateInfo modifiedCI = *createInfo;
@@ -615,28 +689,44 @@ static XrResult XRAPI_CALL Layer_xrCreateSwapchain(
     for (uint32_t i = 0; i < imgCount; i++)
         sc.swapchainImages[i] = vkImages[i].image;
 
-    // Create proxy D3D11 textures (DXVK-managed, app renders to these)
-    DXGI_FORMAT dxgiFmt = (DXGI_FORMAT)createInfo->format;
-    sc.proxyTextures.resize(imgCount);
-    for (uint32_t i = 0; i < imgCount; i++) {
-        D3D11_TEXTURE2D_DESC desc = {};
-        desc.Width = sc.width;
-        desc.Height = sc.height;
-        desc.MipLevels = 1;
-        desc.ArraySize = 1;
-        desc.Format = dxgiFmt;
-        desc.SampleDesc.Count = 1;
-        desc.Usage = D3D11_USAGE_DEFAULT;
-        desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-
-        HRESULT hr = g_session.d3dDevice->CreateTexture2D(&desc, nullptr, &sc.proxyTextures[i]);
-        if (FAILED(hr)) {
-            LOG("Failed to create proxy texture %u: 0x%08x", i, (unsigned)hr);
-            return XR_ERROR_RUNTIME_FAILURE;
+    if (g_session.api == D3DApi::D3D12) {
+        // D3D12: wrap swapchain VkImages as ID3D12Resources (direct rendering, no blit)
+        DXGI_FORMAT dxgiFmt = (DXGI_FORMAT)createInfo->format;
+        sc.d3d12Resources.resize(imgCount);
+        for (uint32_t i = 0; i < imgCount; i++) {
+            HRESULT hr = d3d12_create_image_resource(
+                g_session.d3d12Device, sc.swapchainImages[i],
+                sc.width, sc.height, (unsigned int)dxgiFmt,
+                &sc.d3d12Resources[i]);
+            if (FAILED(hr)) {
+                LOG("Failed to wrap VkImage %u as D3D12 resource: 0x%08x", i, (unsigned)hr);
+                return XR_ERROR_RUNTIME_FAILURE;
+            }
         }
-    }
+        DBG("Swapchain %p: %u images wrapped as D3D12 resources", (void*)*swapchain, imgCount);
+    } else {
+        // D3D11: create proxy textures (app renders to these, layer blits to swapchain)
+        DXGI_FORMAT dxgiFmt = (DXGI_FORMAT)createInfo->format;
+        sc.proxyTextures.resize(imgCount);
+        for (uint32_t i = 0; i < imgCount; i++) {
+            D3D11_TEXTURE2D_DESC desc = {};
+            desc.Width = sc.width;
+            desc.Height = sc.height;
+            desc.MipLevels = 1;
+            desc.ArraySize = 1;
+            desc.Format = dxgiFmt;
+            desc.SampleDesc.Count = 1;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
 
-    DBG("Swapchain %p: %u images, %ux%u, proxy textures created", (void*)*swapchain, imgCount, sc.width, sc.height);
+            HRESULT hr = g_session.d3d11Device->CreateTexture2D(&desc, nullptr, &sc.proxyTextures[i]);
+            if (FAILED(hr)) {
+                LOG("Failed to create proxy texture %u: 0x%08x", i, (unsigned)hr);
+                return XR_ERROR_RUNTIME_FAILURE;
+            }
+        }
+        DBG("Swapchain %p: %u images, proxy D3D11 textures created", (void*)*swapchain, imgCount);
+    }
     g_swapchains[*swapchain] = std::move(sc);
     return XR_SUCCESS;
 }
@@ -646,6 +736,8 @@ static XrResult XRAPI_CALL Layer_xrDestroySwapchain(XrSwapchain swapchain) {
     if (it != g_swapchains.end()) {
         for (auto *tex : it->second.proxyTextures)
             if (tex) tex->Release();
+        for (auto *res : it->second.d3d12Resources)
+            if (res) d3d12_resource_decref(res);
         g_swapchains.erase(it);
     }
     return g_next.DestroySwapchain(swapchain);
@@ -657,12 +749,11 @@ static XrResult XRAPI_CALL Layer_xrEnumerateSwapchainImages(
 {
     auto it = g_swapchains.find(swapchain);
     if (it == g_swapchains.end()) {
-        // Not our swapchain, pass through
         return g_next.EnumerateSwapchainImages(swapchain, imageCapacityInput, imageCountOutput, images);
     }
 
     auto &sc = it->second;
-    uint32_t count = (uint32_t)sc.proxyTextures.size();
+    uint32_t count = (uint32_t)sc.swapchainImages.size();
     *imageCountOutput = count;
 
     if (!images)
@@ -671,12 +762,20 @@ static XrResult XRAPI_CALL Layer_xrEnumerateSwapchainImages(
     if (imageCapacityInput < count)
         return XR_ERROR_SIZE_INSUFFICIENT;
 
-    // Return D3D11 texture handles
-    auto *d3d11Images = (XrSwapchainImageD3D11KHR*)images;
-    for (uint32_t i = 0; i < count; i++) {
-        d3d11Images[i].type = XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR;
-        d3d11Images[i].next = nullptr;
-        d3d11Images[i].texture = sc.proxyTextures[i];
+    if (g_session.api == D3DApi::D3D12) {
+        auto *d3d12Images = (XrSwapchainImageD3D12KHR*)images;
+        for (uint32_t i = 0; i < count; i++) {
+            d3d12Images[i].type = XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR;
+            d3d12Images[i].next = nullptr;
+            d3d12Images[i].texture = sc.d3d12Resources[i];
+        }
+    } else {
+        auto *d3d11Images = (XrSwapchainImageD3D11KHR*)images;
+        for (uint32_t i = 0; i < count; i++) {
+            d3d11Images[i].type = XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR;
+            d3d11Images[i].next = nullptr;
+            d3d11Images[i].texture = sc.proxyTextures[i];
+        }
     }
 
     return XR_SUCCESS;
@@ -699,7 +798,18 @@ static XrResult XRAPI_CALL Layer_xrReleaseSwapchainImage(
 {
     auto it = g_swapchains.find(swapchain);
     if (it != g_swapchains.end()) {
-        blit_to_swapchain(it->second);
+        if (g_session.api == D3DApi::D3D12) {
+            // D3D12: app rendered directly to the swapchain image.
+            // Flush vkd3d's pending submissions and wait for completion.
+            VkQueue queue = d3d12_acquire_vk_queue(g_session.d3d12Queue);
+            if (queue) {
+                pfn_vkQueueWaitIdle(queue);
+                d3d12_release_vk_queue(g_session.d3d12Queue);
+            }
+        } else {
+            // D3D11: blit from proxy texture to swapchain image
+            blit_to_swapchain(it->second);
+        }
     }
     return g_next.ReleaseSwapchainImage(swapchain, releaseInfo);
 }
@@ -726,6 +836,7 @@ static const InterceptorEntry g_interceptors[] = {
     {"xrAcquireSwapchainImage", (PFN_xrVoidFunction)Layer_xrAcquireSwapchainImage},
     {"xrReleaseSwapchainImage", (PFN_xrVoidFunction)Layer_xrReleaseSwapchainImage},
     {"xrGetD3D11GraphicsRequirementsKHR", (PFN_xrVoidFunction)Layer_xrGetD3D11GraphicsRequirementsKHR},
+    {"xrGetD3D12GraphicsRequirementsKHR", (PFN_xrVoidFunction)Layer_xrGetD3D12GraphicsRequirementsKHR},
     {nullptr, nullptr},
 };
 
@@ -751,14 +862,17 @@ static XrResult XRAPI_CALL Layer_xrCreateApiLayerInstance(
     PFN_xrGetInstanceProcAddr nextGetProc = apiLayerInfo->nextInfo->nextGetInstanceProcAddr;
     PFN_xrCreateApiLayerInstance nextCreate = apiLayerInfo->nextInfo->nextCreateApiLayerInstance;
 
-    // Replace XR_KHR_D3D11_enable with XR_KHR_vulkan_enable
+    // Replace XR_KHR_D3D11_enable / XR_KHR_D3D12_enable with XR_KHR_vulkan_enable
     std::vector<const char*> extensions;
     bool addedVulkan = false;
     for (uint32_t i = 0; i < info->enabledExtensionCount; i++) {
-        if (strcmp(info->enabledExtensionNames[i], XR_KHR_D3D11_ENABLE_EXTENSION_NAME) == 0) {
-            extensions.push_back(XR_KHR_VULKAN_ENABLE_EXTENSION_NAME);
-            addedVulkan = true;
-            LOG("Replaced XR_KHR_D3D11_enable → XR_KHR_vulkan_enable");
+        if (strcmp(info->enabledExtensionNames[i], XR_KHR_D3D11_ENABLE_EXTENSION_NAME) == 0 ||
+            strcmp(info->enabledExtensionNames[i], XR_KHR_D3D12_ENABLE_EXTENSION_NAME) == 0) {
+            if (!addedVulkan) {
+                extensions.push_back(XR_KHR_VULKAN_ENABLE_EXTENSION_NAME);
+                addedVulkan = true;
+            }
+            LOG("Replaced %s → XR_KHR_vulkan_enable", info->enabledExtensionNames[i]);
         } else {
             extensions.push_back(info->enabledExtensionNames[i]);
         }

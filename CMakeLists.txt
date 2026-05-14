@@ -11,3 +11,4 @@ add_subdirectory(layer)
 
 # ── Examples ──────────────────────────────────────────────────────────────────
 add_subdirectory(examples/d3d11_openxr_triangle)
+add_subdirectory(examples/d3d12_openxr_triangle)

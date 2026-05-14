@@ -5,10 +5,14 @@
     "library_path": "@LAYER_LIBRARY_PATH@",
     "api_version": "1.0.0",
     "implementation_version": "1",
-    "description": "Translates D3D graphics bindings to Vulkan via DXVK interop (D3D11, D3D12 planned)",
+    "description": "Translates D3D graphics bindings to Vulkan via DXVK/vkd3d interop",
     "instance_extensions": [
       {
         "name": "XR_KHR_D3D11_enable",
+        "extension_version": "9"
+      },
+      {
+        "name": "XR_KHR_D3D12_enable",
         "extension_version": "9"
       }
     ]
